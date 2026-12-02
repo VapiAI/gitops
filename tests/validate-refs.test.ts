@@ -296,3 +296,20 @@ test("the credential warning names the org's bootstrap pull", () => {
     true,
   );
 });
+
+test("a stock personality's UUID doesn't warn, even when state tracks it", () => {
+  const tracked = state();
+  tracked.personalities = {
+    "cooperative-casey-target-starts-a0000000": { uuid: STOCK },
+  };
+  const warnings = validateReferences({
+    loaded: loaded({
+      simulations: { calm: { personalityId: STOCK, scenarioId: "s" } },
+      scenarios: { s: {} },
+    }),
+    org: "clinic",
+    state: tracked,
+    ignorePatterns: [],
+  }).map((f) => f.rule);
+  assert.deepEqual(warnings, []);
+});

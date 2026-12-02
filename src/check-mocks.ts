@@ -16,8 +16,9 @@
 //   those the dead server is the safeguard.
 
 import type { CheckDefinition } from "./check-config.ts";
-import { isObject } from "./check-payload-refs.ts";
 import type { CheckRunBody } from "./check-payload.ts";
+import { isObject } from "./check-payload-refs.ts";
+import { stockPersonalityIs } from "./resource-parse.ts";
 
 export const DEAD_SERVER_URL = "https://vapi-gitops-ci.invalid";
 
@@ -406,8 +407,6 @@ export interface CheckMocksArgs {
   warnings: string[];
 }
 
-const STOCK_PERSONALITY_RE = /^a0000000-0000-4000-8000-00000000000\d$/;
-
 export function checkMocksApply(args: CheckMocksArgs): void {
   const { body, check } = args;
   const squad = body.target.type === "squad" ? body.target.squad : undefined;
@@ -437,20 +436,26 @@ export function checkMocksApply(args: CheckMocksArgs): void {
   walkObject(w, body.target, base);
   body.simulations.forEach((entry, index) => {
     const label = `simulations[${index}] (${entry.name})`;
-    if ("scenarioId" in entry)
+    // Only a transcript replay goes by scenarioId (see replayEntryBuild). Its
+    // saved copy can't take default mocks; the platform answers a replay's
+    // tool calls with a mock of its own, and the dead servers still apply.
+    if (entry.scenario === undefined && entry.scenarioId === undefined)
+      w.errors.push(`${label}: needs an inline scenario or a scenarioId`);
+    if (entry.scenario !== undefined && entry.scenarioId !== undefined)
       w.errors.push(`${label}: scenarios must be inline, not by scenarioId`);
     if (
       entry.personalityId !== undefined &&
-      !STOCK_PERSONALITY_RE.test(entry.personalityId)
+      !stockPersonalityIs(entry.personalityId)
     )
       w.errors.push(
         `${label}: personalities must be inline or stock, not ${entry.personalityId}`,
       );
-    walkObject(w, entry.scenario, {
-      ...base,
-      path: `${label}.scenario`,
-      where: "scenario",
-    });
+    if (entry.scenario)
+      walkObject(w, entry.scenario, {
+        ...base,
+        path: `${label}.scenario`,
+        where: "scenario",
+      });
     if (entry.personality)
       walkObject(w, entry.personality, {
         ...base,
@@ -459,11 +464,12 @@ export function checkMocksApply(args: CheckMocksArgs): void {
       });
   });
   if (!w.strict) return;
-  body.simulations.forEach((entry, index) =>
-    defaultMocksAdd(
-      w,
-      entry.scenario,
-      `simulations[${index}] (${entry.name}).scenario`,
-    ),
-  );
+  body.simulations.forEach((entry, index) => {
+    if (entry.scenario)
+      defaultMocksAdd(
+        w,
+        entry.scenario,
+        `simulations[${index}] (${entry.name}).scenario`,
+      );
+  });
 }

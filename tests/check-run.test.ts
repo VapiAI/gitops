@@ -37,6 +37,8 @@ interface Stub {
   requests: string[];
   userAgents: Set<string>;
   maxActive: number;
+  // Saved scenarios by UUID, for the replay check.
+  scenarios: Map<string, Record<string, unknown>>;
 }
 
 const DEADLINE_FAR = () => Date.now() + 60 * 60_000;
@@ -103,6 +105,7 @@ async function withStub(fn: (stub: Stub) => Promise<void>): Promise<void> {
     requests: [],
     userAgents: new Set(),
     maxActive: 0,
+    scenarios: new Map(),
   };
   const active = () => [...runs.values()].filter((run) => !run.ended).length;
   const server = createServer((req, res) => {
@@ -144,6 +147,13 @@ async function withStub(fn: (stub: Stub) => Promise<void>): Promise<void> {
             (_, i) => `${id}-item-${i}`,
           ),
         });
+      }
+      const scenario = url.match(/^\/eval\/simulation\/scenario\/(.+)$/);
+      if (req.method === "GET" && scenario) {
+        const saved = stub.scenarios.get(scenario[1]!);
+        return saved
+          ? reply(200, saved)
+          : reply(404, { message: "Scenario not found" });
       }
       const match = url.match(/^\/eval\/simulation\/run\/(run-\d+)(\/item)?/);
       const run = match ? runs.get(match[1]!) : undefined;
@@ -418,6 +428,65 @@ test("at most three runs are in flight, and results come back in job order", asy
     assert.deepEqual(
       [stub.maxActive, results.map((r) => r.outcome)],
       [3, ["passed", "passed", "passed", "passed", "failed"]],
+    );
+  });
+});
+
+test("a replay whose saved copy differs from the branch, or is gone, is an error and sends nothing", async () => {
+  await withStub(async (stub) => {
+    const expected = {
+      transcriptReplay: {
+        recordingUrl: "https://example.com/a.wav",
+        answerKey: { transcript: "Hello there." },
+      },
+    };
+    stub.scenarios.set("saved-same", { id: "saved-same", ...expected });
+    stub.scenarios.set("saved-old", {
+      id: "saved-old",
+      transcriptReplay: {
+        recordingUrl: "https://example.com/a.wav",
+        answerKey: { transcript: "Hello." },
+      },
+    });
+    const replayJob = (name: string, scenarioIds: string[]) => {
+      const built = job(name);
+      built.result.replays = scenarioIds.map((scenarioId) => ({
+        scenario: `simulations/scenarios/${scenarioId}`,
+        scenarioId,
+        expected,
+      }));
+      return built;
+    };
+    const [same, stale] = await checkRunAll(
+      runArgs(stub, [
+        replayJob("pass", ["saved-same"]),
+        replayJob("pass", ["saved-old", "saved-gone"]),
+      ]),
+    );
+    assert.deepEqual(
+      [
+        same!.outcome,
+        stale!.outcome,
+        stale!.reason,
+        stale!.failures.map((failure) => [failure.item, failure.reason]),
+        stub.requests.filter((r) => r === "POST /eval/simulation/run").length,
+      ],
+      [
+        "passed",
+        "error",
+        "2 replay scenarios don't match the saved copy that would run; nothing was sent",
+        [
+          [
+            "simulations/scenarios/saved-old",
+            "the file's transcriptReplay differs from the saved copy, which is what runs; apply the scenario first",
+          ],
+          [
+            "simulations/scenarios/saved-gone",
+            "saved-gone no longer exists; apply the scenario first",
+          ],
+        ],
+        1,
+      ],
     );
   });
 });

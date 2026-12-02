@@ -10,7 +10,11 @@
 
 import { credentialForwardMap } from "./credentials.ts";
 import { RESOURCE_TYPES_WITH_REFS, referencesCollect } from "./resolver.ts";
-import { FOLDER_MAP, matchesIgnore } from "./resource-parse.ts";
+import {
+  FOLDER_MAP,
+  matchesIgnore,
+  stockPersonalityIs,
+} from "./resource-parse.ts";
 import type {
   LoadedResources,
   ResourceFile,
@@ -118,7 +122,9 @@ function resourceReferencesCheck(args: {
       if (UUID_RE.test(id)) {
         // Only a UUID this repo tracks has a name to use instead. An untracked
         // one is dashboard-owned (ignored), deleted, or from another org, and
-        // push's own "untracked UUID" line covers it.
+        // push's own "untracked UUID" line covers it. A stock personality is
+        // the same in every org, so its UUID is the right reference.
+        if (refType === "personalities" && stockPersonalityIs(id)) continue;
         const slug = tracked.get(refType)?.get(id);
         if (slug)
           finding(

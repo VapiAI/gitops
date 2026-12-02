@@ -5,6 +5,8 @@
 
 import type { CheckJob } from "./check-build.ts";
 import { MOCK_MARKER } from "./check-mocks.ts";
+import type { CheckReplay } from "./check-payload.ts";
+import { replayDifferences } from "./check-payload.ts";
 import type { CommitState } from "./check-status.ts";
 import type { SimRunExecuteOptions } from "./sim.ts";
 import { simRunExecute } from "./sim.ts";
@@ -13,13 +15,18 @@ import type {
   SimRunItem,
   SimRunItemCounts,
 } from "./sim-result.ts";
+import { simRunItemLabels } from "./sim-result.ts";
 import type { VapiConnection } from "./vapi-client.ts";
-import { VapiApiError } from "./vapi-client.ts";
+import { VapiApiError, vapiFetchJson } from "./vapi-client.ts";
 
 // passed / failed / incomplete come from the run's verdict; error is a
 // config or build problem (nothing was sent); built is a dry run's success.
 export type CheckOutcome =
-  "passed" | "failed" | "incomplete" | "error" | "built";
+  | "passed"
+  | "failed"
+  | "incomplete"
+  | "error"
+  | "built";
 
 export interface CheckTargetResult {
   job: CheckJob;
@@ -65,8 +72,9 @@ export function outcomeState(outcome: CheckOutcome): CommitState {
 // all, which would match whether or not they were called.
 export function mockNoticesCollect(items: SimRunItem[]): string[] {
   const notices = new Set<string>();
+  const labels = simRunItemLabels(items);
   for (const item of items) {
-    const label = item.metadata?.simulation?.name ?? item.id;
+    const label = labels.get(item.id) ?? item.id;
     const messages = item.metadata?.call?.messages ?? [];
     const names = new Map<string, string>();
     for (const message of messages)
@@ -81,6 +89,43 @@ export function mockNoticesCollect(items: SimRunItem[]): string[] {
     }
   }
   return [...notices];
+}
+
+// A replay runs the scenario saved in the org (see replayEntryBuild), so
+// a branch that edits one would otherwise be judged on the old copy. Each
+// stale or missing scenario becomes a failure row.
+async function replaysStaleFind(
+  connection: VapiConnection,
+  replays: CheckReplay[],
+): Promise<SimRunFailure[]> {
+  const stale: SimRunFailure[] = [];
+  for (const replay of replays) {
+    let saved: Record<string, unknown>;
+    try {
+      saved = await vapiFetchJson<Record<string, unknown>>(
+        connection,
+        "GET",
+        `/eval/simulation/scenario/${replay.scenarioId}`,
+      );
+    } catch (error) {
+      if (!(error instanceof VapiApiError && error.statusCode === 404))
+        throw error;
+      stale.push({
+        item: replay.scenario,
+        evaluation: "saved replay scenario",
+        reason: `${replay.scenarioId} no longer exists; apply the scenario first`,
+      });
+      continue;
+    }
+    const differences = replayDifferences(replay, saved);
+    if (differences.length > 0)
+      stale.push({
+        item: replay.scenario,
+        evaluation: "saved replay scenario",
+        reason: `the file's ${differences.join(", ")} ${differences.length === 1 ? "differs" : "differ"} from the saved copy, which is what runs; apply the scenario first`,
+      });
+  }
+  return stale;
 }
 
 function errorReason(error: unknown): string {
@@ -127,11 +172,17 @@ async function jobRun(
     },
   };
   try {
-    const { summary, items } = await simRunExecute(
-      args.connectionFor(job),
-      body,
-      options,
-    );
+    const connection = args.connectionFor(job);
+    const stale = await replaysStaleFind(connection, job.result.replays ?? []);
+    if (stale.length > 0)
+      return {
+        ...base,
+        outcome: "error",
+        reason: `${stale.length} replay scenario${stale.length === 1 ? " doesn't" : "s don't"} match the saved copy that would run; nothing was sent`,
+        failures: stale,
+        durationMs: Date.now() - start,
+      };
+    const { summary, items } = await simRunExecute(connection, body, options);
     const verdict = summary.verdict;
     return {
       job,

@@ -320,3 +320,12 @@ test("secrets reach the run step only for live runs, and the workflow never runs
     },
   );
 });
+
+test("the label context reaches the run step whole, '#' and all", () => {
+  // Unquoted, YAML would cut this value at " #" and treat the rest as a
+  // comment, leaving GitHub an unterminated expression.
+  assert.equal(
+    step("Run Vapi checks").env!.VAPI_CHECK_LABEL_CONTEXT,
+    "${{ github.event.pull_request.number && format('PR #{0}', github.event.pull_request.number) || 'manual run' }}",
+  );
+});

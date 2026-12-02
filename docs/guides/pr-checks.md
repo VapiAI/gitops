@@ -48,10 +48,38 @@ cp vapi-checks.example.yml vapi-checks.yml
 version: 1
 checks:
   core:
+    label: Core flows # optional
     org: my-org
     targets: [squads/main-squad]
     suites: [core]
 ```
+
+`label` (optional, up to 60 characters) names the check's runs in the
+dashboard's runs table, which otherwise shows every check run as "API run".
+In CI the workflow appends `· PR #<n>` (or `· manual run` for a dispatch)
+from `VAPI_CHECK_LABEL_CONTEXT`. The label is written on every simulation in
+the run, so the job summary names each simulation by its scenario and
+personality instead.
+
+### Recording replays
+
+A scenario with `transcriptReplay` plays a fixed recording into the target
+and scores what its transcriber heard (see
+[simulations learnings](../learnings/simulations.md#recording-replays)). The
+simulations API runs a replay only from a **saved** scenario, so a check
+sends a replay scenario by its UUID in the org, not from the branch. The
+target is still built from the branch, which is what a replay tests. So:
+
+- The check needs `transport: voice`, and runs only in its own org (no
+  `runOrg`).
+- Apply the scenario before the check can run it. The build fails for a
+  replay scenario that has never been deployed.
+- Before a live run, the check reads each saved replay scenario. If the
+  file's `transcriptReplay`, `evaluations`, `latencyExpectations` or
+  `toolMocks` differ from the saved copy, the check stops with an error and
+  sends nothing: apply the scenario, then rerun.
+- Replays are in a platform rollout. An org outside it gets a 400 from the
+  run.
 
 ## 3. Dry run locally (no key, nothing sent)
 
@@ -113,7 +141,9 @@ PR push. It asks for `statuses: write` only to post the direct links.
   `Vapi Simulations / <check> / <target>`, whose **Details** opens that run,
   and the overall status links to the workflow run.
 - A job summary: per-target result, failing judges with expected vs actual,
-  and any "unmocked tool called" notices. No PR comments.
+  failing replay metrics (such as word error rate) and required key values,
+  required latency budgets over their threshold or not measured, and any
+  "unmocked tool called" notices. No PR comments.
 - PRs that touch neither a check's org, its state, `vapi-checks.yml`,
   `promotion.yml`, the engine (`src/**`, `package*.json`), nor the check's
   own `paths` skip it, and `Vapi Simulations` posts success.

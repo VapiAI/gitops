@@ -152,11 +152,19 @@ test("every invalid shape is rejected with a message naming the field", () => {
     ],
     [
       withTargets("    suites: [core]\n    suite: core\n"),
-      'checks.core has unknown key "suite" (allowed: org, runOrg, baseUrl, targets, suites, simulations, bindings, paths, transport, iterations, timeoutMinutes, toolMocks, stripWebhooks)',
+      'checks.core has unknown key "suite" (allowed: label, org, runOrg, baseUrl, targets, suites, simulations, bindings, paths, transport, iterations, timeoutMinutes, toolMocks, stripWebhooks)',
     ],
     [
       "version: 1\nchecks:\n  core:\n    targets: [squads/main]\n    suites: [core]\n",
       "checks.core.org must be a lowercase slug (a-z, 0-9, -)",
+    ],
+    [
+      withTargets(`    suites: [core]\n    label: "${"x".repeat(61)}"\n`),
+      "checks.core.label must be a non-empty string of at most 60 characters",
+    ],
+    [
+      withTargets("    suites: [core]\n    label: 12\n"),
+      "checks.core.label must be a non-empty string of at most 60 characters",
     ],
     [
       withTargets("    suites: [core]\n    runOrg: Acme_CI\n"),

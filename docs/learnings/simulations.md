@@ -271,6 +271,102 @@ behaviours worth knowing when a check surprises you.
   default error mocks whether or not a tool was called; read tool results
   from `metadata.call.messages` (`tool_calls` carry the ids and names,
   `tool_call_result` the answers by `toolCallId`).
+- **Replays go by saved UUID.** The run API rejects an inline
+  `transcriptReplay` ("An inline scenario cannot use transcriptReplay"), on
+  purpose: a replay must pass the checks that run when a scenario is saved,
+  and an answer key sent in a run request is never stored. So the check sends
+  `{type: "simulation", scenarioId, personality}` for a replay scenario, and
+  first compares the saved copy with the branch's file (see
+  [Recording replays](#recording-replays)). Replays mock every tool on the
+  platform by default, so the fail-closed tool rule still holds.
+- **Runs are named by their entries.** The run API has no run-level name.
+  The dashboard's runs table (and the runs list's `summary.source.name`)
+  shows the entries' shared `name` when every entry has the same one (2 or
+  more), a single entry's name, and otherwise "API run". A check's `label`
+  sets every entry's name for that reason.
+
+## Recording replays
+
+A scenario with `transcriptReplay` plays a fixed recording into the target
+as the caller, and scores the target's transcript against an answer key:
+word error rate (WER) and each key value's verdict (`exact` or not). It
+tests the target's transcriber.
+
+```yaml
+name: "Recording replay: tricky drug names"
+evaluations:
+  - metric: wer
+    comparator: "<="
+    value: 0.1
+    required: true
+transcriptReplay:
+  recordingUrl: https://raw.githubusercontent.com/<owner>/<repo>/<commit-sha>/recordings/drug-names.wav
+  answerKey:
+    transcript: >-
+      Hello? My name is Priya Raman. I need refills on levothyroxine and metformin.
+    keyValues:
+      - value: levothyroxine
+        required: true
+      - value: metformin
+        acceptedVariants: [metphormin]
+        required: true
+```
+
+- **Results are in `results.transcriptEvaluation`**, not
+  `results.evaluations` (which is empty): `wer`, `evaluations[]` (each with
+  `metric`, `expectedValue`, `actualValue`, `passed`, `required`) and
+  `keyValues[]` (`index`, `value`, `verdict`, `required`). A key value is
+  required only when it says `required: true`. For HIPAA, PCI and
+  zero-data-retention orgs, `value` is absent and only an `answerKeyUrl` can
+  be saved.
+- **Replays run only from a saved scenario**, by `scenarioId` or
+  `simulationId`, and the org must be in the replay rollout.
+- **Host the recording at a fixed public URL**, and keep it fetchable for
+  every future run. Presigned call-recording links expire after 30 minutes,
+  and Vapi's file store rejects audio. A URL pinned to a commit SHA works.
+- **Write the answer key in the transcriber's style.** The WER normalizer
+  doesn't map number words to digits. Deepgram nova-3 writes "March
+  fourteenth, 19 85" and reads phone digits out singly, so spell numbers the
+  way the transcriber does, or keep them out of required key values.
+- **Open the recording with "Hello?" and a pause** (about 7 s) before the
+  content. A replayed assistant greets only after it hears the caller, and
+  the transcriber drops the caller's audio while the assistant speaks.
+  A platform fix that keeps the caller audible through the greeting merged
+  on 2026-12-02; once it has shipped, the pause may no longer be
+  needed.
+
+## Latency budgets
+
+A scenario's `latencyExpectations` set per-metric budgets for voice runs:
+
+```yaml
+latencyExpectations:
+  - metric: turn          # end of caller speech to start of assistant speech
+    aggregation: median
+    thresholdMs: 1500
+  - metric: model
+    aggregation: median
+    thresholdMs: 1000
+    required: false       # reported, but doesn't fail the simulation
+```
+
+- Results are in `results.latencyEvaluations[]`: `metric`, `aggregation`,
+  `thresholdMs`, `actualMs` (absent when nothing was measured) and `passed`.
+  `required` defaults to true.
+- **Chat records no latency.** Over chat every expectation comes back
+  `isSkipped: true` with `passed: false`. Neither the platform nor the
+  verdict counts a skipped one as a failure.
+- A required budget with no measurement fails. Set budgets from a real run
+  with some headroom (about 50% above a production median is a reasonable
+  start), and make the component metrics (`model`, `voice`, `transcriber`)
+  `required: false` to show where the time goes without failing on them.
+
+## Background noise for a simulated caller
+
+A personality's `assistant.backgroundSound` mixes noise into the simulated
+caller's audio, to test the target with a noisy line (voice only). The
+bundled sounds are `office`, `white-noise`, `city`, `crowd` and `farm`, or a
+URL to an audio file.
 
 ## Simulations (`/eval/simulation`)
 
@@ -529,7 +625,9 @@ A run has **no `results` field**. Pass/fail lives in `itemCounts` and on the ite
 
 - the run `ended` and has `itemCounts`, with `total` equal to the number of items created (`simulationRunItemIds`) and greater than 0;
 - nothing is `queued`, `running` or `canceled`, and `passed === total`;
-- every item was fetched, is `passed`, and has at least one **required** evaluation that wasn't skipped (the all-skipped trap from the chat-mode gotcha above).
+- every item was fetched, is `passed`, and has at least one **required** evaluation that wasn't skipped (the all-skipped trap from the chat-mode gotcha above). For a recording replay, a required metric that was measured or a required key value counts; for latency, a required budget that was measured and not skipped counts.
+
+A failed item lists each required judge, replay metric (expected vs actual), required key value that wasn't `exact`, and required latency budget over its threshold or not measured. An item that failed with none of those shows its `failureReason`, such as a recording that couldn't be fetched.
 
 Exit codes: 0 passed, 1 failed, 2 usage error, 3 incomplete (timeout, Ctrl-C, canceled items, results that never arrived). On timeout or Ctrl-C the run is canceled.
 

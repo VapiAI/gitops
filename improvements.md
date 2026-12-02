@@ -2389,6 +2389,62 @@ per-practice numbers in inline squad overrides; see `examples/nhs-shared-squads`
 
 ---
 
+## 45. PR checks couldn't run recording replays or report their results
+
+### Problem
+
+Checks send every scenario inline, and `POST /eval/simulation/run` rejects an
+inline `transcriptReplay` by design (a replay must pass the scenario-save
+checks, and an answer key sent in a run request is never stored). The verdict
+read only `results.evaluations`, so a passing replay was "incomplete" and a
+failing one, or a run failing only on a latency budget, showed no detail.
+
+### Current behavior and mitigation
+
+A check sends a replay scenario by its saved UUID, with the target still
+built from the branch. It needs voice, its own org, and a deployed scenario.
+Before a live run it reads each saved replay scenario and stops with an error
+if the file's replay settings differ, so a branch edit isn't judged on the
+old copy. The verdict reads `results.transcriptEvaluation` and
+`results.latencyEvaluations`.
+
+### Risk
+
+The exception to "what's in the files is what runs" is permanent unless the
+platform starts accepting inline replays. The stale-copy comparison accepts
+extra keys the platform adds, so a key removed from the file goes unnoticed.
+
+### Status
+
+**Implemented.** Covered by `tests/sim-result.test.ts`,
+`tests/check-payload.test.ts` and `tests/check-run.test.ts`.
+
+---
+
+## 46. Every check run showed as "API run" in the dashboard
+
+### Problem
+
+The run API has no run-level name. The dashboard's runs table names a run
+from its entries only when every entry shares one name.
+
+### Current behavior and mitigation
+
+A check's optional `label` (plus `VAPI_CHECK_LABEL_CONTEXT`, `PR #<n>` in CI)
+is written on every simulation entry. The report then names items by scenario
+and personality.
+
+### Possible fix
+
+A run-level `name` on `POST /eval/simulation/run`. `runLabelBuild` in
+`src/check-payload.ts` is the one place to switch over.
+
+### Status
+
+**Implemented** with entry names; a run-level name needs a platform change.
+
+---
+
 ## Out of scope (intentionally not improvements)
 
 - **State file is identity-only and not git-ignored.** It's intentionally
