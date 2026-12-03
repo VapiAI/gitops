@@ -436,12 +436,7 @@ export function checkMocksApply(args: CheckMocksArgs): void {
   walkObject(w, body.target, base);
   body.simulations.forEach((entry, index) => {
     const label = `simulations[${index}] (${entry.name})`;
-    // Only a transcript replay goes by scenarioId (see replayEntryBuild). Its
-    // saved copy can't take default mocks; the platform answers a replay's
-    // tool calls with a mock of its own, and the dead servers still apply.
-    if (entry.scenario === undefined && entry.scenarioId === undefined)
-      w.errors.push(`${label}: needs an inline scenario or a scenarioId`);
-    if (entry.scenario !== undefined && entry.scenarioId !== undefined)
+    if ("scenarioId" in entry)
       w.errors.push(`${label}: scenarios must be inline, not by scenarioId`);
     if (
       entry.personalityId !== undefined &&
@@ -450,12 +445,11 @@ export function checkMocksApply(args: CheckMocksArgs): void {
       w.errors.push(
         `${label}: personalities must be inline or stock, not ${entry.personalityId}`,
       );
-    if (entry.scenario)
-      walkObject(w, entry.scenario, {
-        ...base,
-        path: `${label}.scenario`,
-        where: "scenario",
-      });
+    walkObject(w, entry.scenario, {
+      ...base,
+      path: `${label}.scenario`,
+      where: "scenario",
+    });
     if (entry.personality)
       walkObject(w, entry.personality, {
         ...base,
@@ -464,12 +458,11 @@ export function checkMocksApply(args: CheckMocksArgs): void {
       });
   });
   if (!w.strict) return;
-  body.simulations.forEach((entry, index) => {
-    if (entry.scenario)
-      defaultMocksAdd(
-        w,
-        entry.scenario,
-        `simulations[${index}] (${entry.name}).scenario`,
-      );
-  });
+  body.simulations.forEach((entry, index) =>
+    defaultMocksAdd(
+      w,
+      entry.scenario,
+      `simulations[${index}] (${entry.name}).scenario`,
+    ),
+  );
 }

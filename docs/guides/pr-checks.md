@@ -65,22 +65,19 @@ personality instead.
 
 A scenario with `transcriptReplay` plays a fixed recording into the target
 and scores what its transcriber heard (see
-[simulations learnings](../learnings/simulations.md#recording-replays)). The
-simulations API runs a replay only from a **saved** scenario, so a check
-sends a replay scenario by its UUID in the org, not from the branch. The
-target is still built from the branch, which is what a replay tests. So:
+[simulations learnings](../learnings/simulations.md#recording-replays)). Like
+every other scenario, a check sends it inline from the branch, so a PR that
+edits the recording URL, the answer key or the WER threshold is tested with
+those edits, and the scenario needn't be deployed first. The build refuses
+what the platform would:
 
-- The check needs `transport: voice`, and runs only in its own org (no
-  `runOrg`). A replay in a suite fails the build of every chat check that
-  runs the suite, so keep replay scenarios in a suite of their own.
-- Apply the scenario before the check can run it. The build fails for a
-  replay scenario that has never been deployed.
-- Before a live run, the check reads each saved replay scenario. If the
-  file's `transcriptReplay`, `evaluations`, `latencyExpectations` or
-  `toolMocks` differ from the saved copy, the check stops with an error and
-  sends nothing: apply the scenario, then rerun.
-- Replays are in a platform rollout. An org outside it gets a 400 from the
-  run.
+- The check needs `transport: voice` and an assistant target, not a squad.
+  A replay in a suite fails the build of every chat or squad check that runs
+  the suite, so keep replay scenarios in a suite of their own.
+- A replay scenario takes no `hooks` and no `latencyExpectations`.
+- Replays are in a platform rollout. A run org outside it gets a 400 from
+  the run. An org or target assistant with HIPAA, PCI or zero data
+  retention must use `answerKeyUrl` instead of an inline `answerKey`.
 
 ## 3. Dry run locally (no key, nothing sent)
 
