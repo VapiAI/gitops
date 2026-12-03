@@ -289,3 +289,10 @@ test("checksConfigLoad returns null without a vapi-checks.yml and parses one whe
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("checksConfigParse: a label is trimmed before its length is checked", () => {
+  const config = checksConfigParse(
+    `${MINIMAL}    label: "  ${"x".repeat(60)}  "\n`,
+  );
+  assert.equal(config.checks.core!.label, "x".repeat(60));
+});

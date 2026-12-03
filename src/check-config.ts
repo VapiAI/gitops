@@ -217,7 +217,7 @@ function runLabel(value: unknown, label: string): string | undefined {
   if (
     typeof value !== "string" ||
     value.trim() === "" ||
-    value.length > MAX_LABEL
+    value.trim().length > MAX_LABEL
   )
     throw new Error(
       `${label}.label must be a non-empty string of at most ${MAX_LABEL} characters`,

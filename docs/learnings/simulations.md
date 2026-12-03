@@ -324,6 +324,9 @@ transcriptReplay:
 - **Host the recording at a fixed public URL**, and keep it fetchable for
   every future run. Presigned call-recording links expire after 30 minutes,
   and Vapi's file store rejects audio. A URL pinned to a commit SHA works.
+  A public URL is readable by anyone, so use synthetic or de-identified
+  audio only (never a real caller's recording), and keep tokens and signed
+  query strings out of `recordingUrl`.
 - **Write the answer key in the transcriber's style.** The WER normalizer
   doesn't map number words to digits. Deepgram nova-3 writes "March
   fourteenth, 19 85" and reads phone digits out singly, so spell numbers the

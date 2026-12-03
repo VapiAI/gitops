@@ -474,3 +474,77 @@ test("simRunVerdict: a failed item with no evaluation detail gives its failureRe
     },
   ]);
 });
+
+test("simRunVerdict: a measured latency budget doesn't score an item whose required judges were all skipped", () => {
+  const skippedJudge: SimRunItem = {
+    id: "a",
+    status: "passed",
+    results: {
+      passed: true,
+      evaluations: [{ name: "goal-met", required: true, isSkipped: true }],
+      latencyEvaluations: [
+        {
+          metric: "turn",
+          aggregation: "median",
+          thresholdMs: 1500,
+          actualMs: 900,
+          passed: true,
+          required: true,
+        },
+      ],
+    },
+    metadata: { simulation: { name: "sim a" } },
+  };
+  const verdict = simRunVerdict({
+    run: ended(counts({ total: 1, passed: 1 })),
+    items: [skippedJudge],
+    expected: 1,
+  });
+  assert.equal(verdict.status, "incomplete");
+  assert.match(verdict.reason, /every required evaluation skipped/);
+});
+
+test("simRunVerdict: a failed item's failureReason comes first, beside its evaluation detail", () => {
+  const failed: SimRunItem = {
+    id: "a",
+    status: "failed",
+    failureReason: "The recordingUrl returned 403",
+    results: {
+      passed: false,
+      evaluations: [],
+      transcriptEvaluation: {
+        passed: false,
+        evaluations: [
+          {
+            metric: "wer",
+            comparator: "<=",
+            expectedValue: 0.1,
+            actualValue: null,
+            passed: false,
+            required: true,
+          },
+        ],
+      },
+    },
+    metadata: { simulation: { name: "sim a" } },
+  };
+  const verdict = simRunVerdict({
+    run: ended(counts({ total: 1, passed: 0, failed: 1 })),
+    items: [failed],
+    expected: 1,
+  });
+  assert.deepEqual(verdict.failures, [
+    {
+      item: "sim a",
+      evaluation: "(failure reason)",
+      reason: "The recordingUrl returned 403",
+    },
+    {
+      item: "sim a",
+      evaluation: "wer",
+      comparator: "<=",
+      expected: 0.1,
+      extracted: null,
+    },
+  ]);
+});

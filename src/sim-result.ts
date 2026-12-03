@@ -155,24 +155,28 @@ export function simRunItemLabels(items: SimRunItem[]): Map<string, string> {
 
 function requiredScored(item: SimRunItem): boolean {
   const transcript = item.results?.transcriptEvaluation;
-  return (
-    (item.results?.evaluations ?? []).some(
-      (evaluation) =>
-        evaluation.required !== false && evaluation.isSkipped !== true,
-    ) ||
-    (transcript?.evaluations ?? []).some(
-      (metric) =>
-        metric.required !== false && typeof metric.actualValue === "number",
-    ) ||
-    (transcript?.keyValues ?? []).some(
-      (keyValue) => keyValue.required === true,
-    ) ||
-    (item.results?.latencyEvaluations ?? []).some(
-      (latency) =>
-        latency.required !== false &&
-        latency.isSkipped !== true &&
-        typeof latency.actualMs === "number",
-    )
+  const judges = (item.results?.evaluations ?? []).filter(
+    (evaluation) => evaluation.required !== false,
+  );
+  const metrics = (transcript?.evaluations ?? []).filter(
+    (metric) => metric.required !== false,
+  );
+  const keyValues = (transcript?.keyValues ?? []).filter(
+    (keyValue) => keyValue.required === true,
+  );
+  if (judges.length > 0 || metrics.length > 0 || keyValues.length > 0)
+    return (
+      judges.some((evaluation) => evaluation.isSkipped !== true) ||
+      metrics.some((metric) => typeof metric.actualValue === "number") ||
+      keyValues.length > 0
+    );
+  // A latency budget says nothing about whether the conversation was right,
+  // so it scores an item only when nothing else is required.
+  return (item.results?.latencyEvaluations ?? []).some(
+    (latency) =>
+      latency.required !== false &&
+      latency.isSkipped !== true &&
+      typeof latency.actualMs === "number",
   );
 }
 
@@ -238,14 +242,16 @@ function failuresList(items: SimRunItem[]): SimRunFailure[] {
       ...transcriptFailures(item, label),
       ...latencyFailures(item, label),
     ];
-    failures.push(...detail);
-    if (failed.length === 0 && detail.length === 0) {
+    // The platform's reason comes first, even beside evaluation detail: a
+    // replay whose recording didn't download still reports a WER of null.
+    const isBare = failed.length === 0 && detail.length === 0;
+    if (isBare || item.failureReason)
       failures.push({
         item: label,
-        evaluation: "(no evaluation detail)",
+        evaluation: isBare ? "(no evaluation detail)" : "(failure reason)",
         ...(item.failureReason ? { reason: item.failureReason } : {}),
       });
-    }
+    failures.push(...detail);
     for (const evaluation of failed) {
       failures.push({
         item: label,

@@ -71,7 +71,8 @@ sends a replay scenario by its UUID in the org, not from the branch. The
 target is still built from the branch, which is what a replay tests. So:
 
 - The check needs `transport: voice`, and runs only in its own org (no
-  `runOrg`).
+  `runOrg`). A replay in a suite fails the build of every chat check that
+  runs the suite, so keep replay scenarios in a suite of their own.
 - Apply the scenario before the check can run it. The build fails for a
   replay scenario that has never been deployed.
 - Before a live run, the check reads each saved replay scenario. If the
