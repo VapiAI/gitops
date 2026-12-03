@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import type { CheckDefinition, CheckTarget } from "../src/check-config.ts";
 import { checksConfigParse } from "../src/check-config.ts";
 import type { CheckPayloadResult } from "../src/check-payload.ts";
-import { checkPayloadBuild, replayDifferences } from "../src/check-payload.ts";
+import { checkPayloadBuild } from "../src/check-payload.ts";
 import { promotionStateParse } from "../src/promotion.ts";
 import { orgResourcesRead } from "../src/resource-parse.ts";
 import type { StateFile } from "../src/types.ts";
@@ -583,73 +583,73 @@ test("payloads above 4.5 MB fail", async () => {
   assert.deepEqual(result.errors, ["payload is 5.0 MB; the limit is 4.5 MB"]);
 });
 
-test("transcriptReplay scenarios go by their saved UUID over voice, and fail over chat, in a runOrg or undeployed", async () => {
+test("transcriptReplay scenarios go inline from the branch over voice, in any run org, and fail over chat, against a squad or with tester settings", async () => {
+  const replay =
+    "name: Replay\nevaluations:\n  - metric: wer\n    comparator: '<='\n    value: 0.2\ntranscriptReplay:\n  recordingUrl: https://example.com/a.wav\n  answerKey:\n    transcript: Hello there.\n";
   const files = {
     "assistants/main.yml": MAIN(""),
-    "simulations/scenarios/replay.yml":
-      "name: Replay\nevaluations:\n  - metric: wer\n    comparator: '<='\n    value: 0.2\ntranscriptReplay:\n  recordingUrl: https://example.com/a.wav\n  answerKey:\n    transcript: Hello there.\n",
+    "simulations/scenarios/replay.yml": replay,
     "simulations/tests/t2.yml": `name: T2\npersonalityId: ${STOCK_PERSONALITY}\nscenarioId: replay\n`,
     "simulations/suites/core.yml": "name: Core\nsimulationIds: [t1, t2]\n",
   };
-  const saved = {
-    scenarios: { replay: { uuid: UUID_A } },
-  } as Partial<StateFile>;
+  // Deployed, but the branch's copy is what runs.
   const voice = await build({
     files,
     check: "    transport: voice\n",
-    sourceState: saved,
+    sourceState: { scenarios: { replay: { uuid: UUID_A } } },
   });
-  const chat = await build({ files, sourceState: saved });
-  const undeployed = await build({ files, check: "    transport: voice\n" });
   const ciOrg = await build({
     files,
     check: "    transport: voice\n    runOrg: acme-ci\n",
-    sourceState: saved,
   });
+  const chat = await build({ files });
+  const squad = await build({
+    files: {
+      ...files,
+      "squads/team.yml": "name: Team\nmembers:\n  - assistantId: main\n",
+    },
+    target: "squads/team",
+    check: "    transport: voice\n",
+  });
+  const tester = await build({
+    files: {
+      ...files,
+      "simulations/scenarios/replay.yml": `${replay}hooks:\n  - on: call.ended\n    do: []\nlatencyExpectations:\n  - metric: turn\n    aggregation: median\n    thresholdMs: 1500\n`,
+    },
+    check: "    transport: voice\n",
+  });
+  const replayEntry = voice.body?.simulations[1];
   assert.deepEqual(
     [
       voice.errors,
       voice.warnings,
-      voice.body?.simulations.map((e) => [
-        e.name,
-        e.scenarioId,
-        e.scenario?.name,
-      ]),
-      voice.replays,
-      chat.errors,
-      undeployed.errors,
+      replayEntry && "scenarioId" in replayEntry,
+      replayEntry?.scenario.transcriptReplay,
+      replayEntry?.scenario.evaluations,
       ciOrg.errors,
+      chat.errors,
+      squad.errors,
+      tester.errors,
     ],
     [
       [],
-      [
-        "simulations/scenarios/replay: transcriptReplay runs the copy saved in acme; a live check fails if this file's replay settings differ from it, until you apply",
-      ],
-      [
-        ["T1", undefined, "S1"],
-        ["T2", UUID_A, undefined],
-      ],
-      [
-        {
-          scenario: "simulations/scenarios/replay",
-          scenarioId: UUID_A,
-          expected: {
-            transcriptReplay: {
-              recordingUrl: "https://example.com/a.wav",
-              answerKey: { transcript: "Hello there." },
-            },
-            evaluations: [{ metric: "wer", comparator: "<=", value: 0.2 }],
-          },
-        },
-      ],
+      [],
+      false,
+      {
+        recordingUrl: "https://example.com/a.wav",
+        answerKey: { transcript: "Hello there." },
+      },
+      [{ metric: "wer", comparator: "<=", value: 0.2 }],
+      [],
       [
         "simulations/scenarios/replay: a transcriptReplay scenario needs transport: voice",
       ],
       [
-        "simulations/scenarios/replay: a transcriptReplay scenario runs from its saved copy; apply it to acme first",
+        "simulations/scenarios/replay: a transcriptReplay scenario runs only against an assistant, not a squad",
       ],
       [
-        "simulations/scenarios/replay: a transcriptReplay scenario runs only in its own org (acme), not runOrg acme-ci",
+        "simulations/scenarios/replay.hooks: a transcriptReplay scenario takes none",
+        "simulations/scenarios/replay.latencyExpectations: a transcriptReplay scenario takes none",
       ],
     ],
   );
@@ -698,57 +698,4 @@ test("a check label names every simulation in the run, with the label context ap
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-});
-
-test("replayDifferences: names the replay settings the saved copy doesn't hold", () => {
-  const replay = {
-    scenario: "simulations/scenarios/replay",
-    scenarioId: UUID_A,
-    expected: {
-      transcriptReplay: {
-        recordingUrl: "https://example.com/a.wav",
-        answerKey: {
-          transcript: "Hello there.",
-          keyValues: [{ value: "there", required: true }],
-        },
-      },
-      evaluations: [{ metric: "wer", comparator: "<=", value: 0.2 }],
-      toolMocks: [],
-    },
-  };
-  const saved = {
-    id: UUID_A,
-    name: "Replay",
-    transcriptReplay: {
-      recordingUrl: "https://example.com/a.wav",
-      answerKey: {
-        transcript: "Hello there.",
-        keyValues: [{ value: "there", required: true, acceptedVariants: [] }],
-      },
-    },
-    evaluations: [
-      { metric: "wer", comparator: "<=", value: 0.2, required: true },
-    ],
-  };
-  // Defaults the platform adds, and an empty list the file spells out, match.
-  assert.deepEqual(replayDifferences(replay, saved), []);
-  const edited = structuredClone(saved);
-  edited.transcriptReplay.answerKey.transcript = "Hello.";
-  edited.evaluations.push({
-    metric: "wer",
-    comparator: "<=",
-    value: 0.5,
-    required: true,
-  });
-  assert.deepEqual(replayDifferences(replay, edited), [
-    "transcriptReplay",
-    "evaluations",
-  ]);
-  assert.deepEqual(
-    replayDifferences(replay, {
-      ...saved,
-      toolMocks: [{ toolName: "lookup", result: "{}" }],
-    }),
-    ["toolMocks"],
-  );
 });

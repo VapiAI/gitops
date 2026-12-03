@@ -100,7 +100,7 @@ test("function tools get the dead server and a default error mock in every scena
     [
       result.errors,
       toolsOf(result.body),
-      result.body.simulations[0]!.scenario!.toolMocks,
+      result.body.simulations[0]!.scenario.toolMocks,
     ],
     [
       [],
@@ -134,7 +134,7 @@ test("scenario mocks are kept, disabled ones are replaced, and mocks for unknown
     },
   });
   assert.deepEqual(
-    [result.body.simulations[0]!.scenario!.toolMocks, result.warnings],
+    [result.body.simulations[0]!.scenario.toolMocks, result.warnings],
     [
       [
         { toolName: "book", result: '{"ok":true}', enabled: true },
@@ -169,7 +169,7 @@ test("apiRequest tools are mocked by their top-level name and point at the dead 
     [
       toolsOf(result.body),
       (
-        result.body.simulations[0]!.scenario!.toolMocks as Array<{
+        result.body.simulations[0]!.scenario.toolMocks as Array<{
           toolName: string;
         }>
       ).map((m) => m.toolName),
@@ -560,7 +560,7 @@ test("scenario webhook hooks point at the dead server", () => {
       toolMocks: [],
     },
   });
-  assert.deepEqual(result.body.simulations[0]!.scenario!.hooks, [
+  assert.deepEqual(result.body.simulations[0]!.scenario.hooks, [
     { on: "call.ended", do: [{ type: "webhook", server: DEAD }] },
   ]);
 });
@@ -653,7 +653,7 @@ test("toolMocks off sends tools as written; stripWebhooks still replaces assista
       result.errors,
       (target.model as { tools: unknown }).tools,
       target.server,
-      result.body.simulations[0]!.scenario!.toolMocks,
+      result.body.simulations[0]!.scenario.toolMocks,
     ],
     [[], tools, DEAD, []],
   );
