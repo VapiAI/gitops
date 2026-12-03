@@ -40,6 +40,9 @@ export interface CheckRunSettings {
 
 export interface CheckDefinition extends CheckRunSettings {
   name: string;
+  // Shared name for every simulation in the run, so the dashboard's runs
+  // table shows it instead of "API run".
+  label?: string;
   // Resources are read from resources/<org>/ at the checked-out commit.
   org: string;
   // The org the run executes in; its state supplies credential UUIDs.
@@ -71,6 +74,7 @@ const MAX_TIMEOUT_MINUTES = 120;
 const TOP_LEVEL_KEYS = ["version", "defaults", "checks"];
 const SETTINGS_KEYS = Object.keys(CHECK_DEFAULTS);
 const CHECK_KEYS = [
+  "label",
   "org",
   "runOrg",
   "baseUrl",
@@ -205,6 +209,26 @@ function settings(
   return result;
 }
 
+// Entry names cap at 80 characters; leave room for " · PR #12345".
+const MAX_LABEL = 60;
+
+function runLabel(value: unknown, label: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== "string" ||
+    value.trim() === "" ||
+    value.trim().length > MAX_LABEL
+  )
+    throw new Error(
+      `${label}.label must be a non-empty string of at most ${MAX_LABEL} characters`,
+    );
+  return value.trim();
+}
+
+function optionalLabel(label: string | undefined): { label?: string } {
+  return label === undefined ? {} : { label };
+}
+
 function baseUrl(value: unknown, label: string): string | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "string" || !/^https?:\/\/[^\s/]+/.test(value))
@@ -255,6 +279,7 @@ function check(
   });
   return {
     name,
+    ...optionalLabel(runLabel(raw.label, label)),
     org,
     runOrg,
     baseUrl: baseUrl(raw.baseUrl, label),

@@ -67,4 +67,5 @@ These are hand-written. The files the engine writes live apart from them, in
 | --- | --- |
 | `CI=true` | Suppresses interactive warnings, such as the one `pull --force` prints. Set automatically by most CI systems. |
 | `VAPI_CALL_DEBUG=1` | Makes `npm run call` log message types it would otherwise ignore. |
+| `VAPI_CHECK_LABEL_CONTEXT` | Appended to a check's `label` in its run names, as `<label> · <context>`. The PR checks workflow sets `PR #<n>`, or `manual run` for a dispatch. |
 | `VAPI_GITOPS_ROOT` | Overrides the repository root that `npm run promote` and `npm run check` read from. Mainly for tests. |

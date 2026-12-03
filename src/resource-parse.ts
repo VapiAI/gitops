@@ -46,6 +46,14 @@ export const FOLDER_MAP: Record<ResourceType, string> = {
   evals: "evals",
 };
 
+// Vapi's stock personalities: the same UUID in every org, so they're
+// referenced by ID, never by a file.
+const STOCK_PERSONALITY_RE = /^a0000000-0000-4000-8000-00000000000\d$/;
+
+export function stockPersonalityIs(id: string): boolean {
+  return STOCK_PERSONALITY_RE.test(id);
+}
+
 // Single source of truth for resource file extensions.
 export const VALID_EXTENSIONS: readonly string[] = [
   ".yml",

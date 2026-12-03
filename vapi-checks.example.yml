@@ -17,6 +17,7 @@ defaults:
 
 checks:
   core:
+    label: Core flows          # optional: names the run in the dashboard (plus "PR #N" in CI)
     org: example-dev           # reads resources/example-dev/
     targets:                   # one run per target
       - squads/main-squad

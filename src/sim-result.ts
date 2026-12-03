@@ -7,11 +7,15 @@
 //     canceled). There is no `results` field on the run.
 //   - GET /eval/simulation/run/:id/item → items with `status` (queued |
 //     running | evaluating | passed | failed | canceled) and, once
-//     evaluated, `results.evaluations[]`.
+//     evaluated, `results.evaluations[]` — or, for a transcript replay,
+//     `results.transcriptEvaluation` (word error rate and key values)
+//     with `results.evaluations` empty. Latency budgets are in
+//     `results.latencyEvaluations`.
 //
 // A run only passes when every expected item exists, passed, and had at
-// least one required evaluation that was actually scored. "All evaluations
-// skipped" is not a pass (see docs/learnings/simulations.md).
+// least one required evaluation that was actually scored: a judge, a replay
+// metric or key value, or a latency budget. "All evaluations skipped" is not
+// a pass (see docs/learnings/simulations.md).
 
 export interface SimRunItemCounts {
   total: number;
@@ -51,12 +55,59 @@ export interface SimRunMessage {
   toolCalls?: Array<{ id?: string; function?: { name?: string } }>;
 }
 
+export interface SimRunTranscriptMetric {
+  metric?: string;
+  comparator?: string;
+  expectedValue?: number;
+  // null when it couldn't be measured; the evaluation then fails.
+  actualValue?: number | null;
+  passed?: boolean;
+  required?: boolean;
+}
+
+export interface SimRunTranscriptKeyValue {
+  index?: number;
+  // Absent for HIPAA, PCI and zero-data-retention orgs.
+  value?: string;
+  verdict?: string;
+  required?: boolean;
+}
+
+export interface SimRunTranscriptEvaluation {
+  passed?: boolean;
+  wer?: number | null;
+  evaluations?: SimRunTranscriptMetric[];
+  keyValues?: SimRunTranscriptKeyValue[];
+}
+
+export interface SimRunLatencyEvaluation {
+  metric?: string;
+  aggregation?: string;
+  thresholdMs?: number;
+  // Absent when skipped or when no turn measured the metric.
+  actualMs?: number;
+  // false when skipped too: chat records no latency.
+  passed?: boolean;
+  required?: boolean;
+  isSkipped?: boolean;
+}
+
 export interface SimRunItem {
   id: string;
   status?: string;
-  results?: { passed?: boolean; evaluations?: SimRunEvaluation[] };
+  // Why the item failed when no evaluation says, e.g. a replay whose
+  // recording couldn't be fetched.
+  failureReason?: string;
+  results?: {
+    passed?: boolean;
+    evaluations?: SimRunEvaluation[];
+    transcriptEvaluation?: SimRunTranscriptEvaluation;
+    latencyEvaluations?: SimRunLatencyEvaluation[];
+  };
   metadata?: {
     simulation?: { name?: string };
+    scenario?: { name?: string };
+    personality?: { name?: string };
     call?: { messages?: SimRunMessage[] };
   };
 }
@@ -86,35 +137,124 @@ export function simRunItemTerminal(item: SimRunItem): boolean {
   return item.status === "canceled" || item.results !== undefined;
 }
 
-function itemLabel(item: SimRunItem): string {
-  return item.metadata?.simulation?.name ?? item.id;
+// A labelled check gives every simulation in its run the same name (see
+// runLabelBuild), so name those items by scenario and personality instead.
+export function simRunItemLabels(items: SimRunItem[]): Map<string, string> {
+  const names = new Set(items.map((item) => item.metadata?.simulation?.name));
+  const shared = items.length > 1 && names.size === 1;
+  return new Map(
+    items.map((item) => {
+      const simulation = item.metadata?.simulation?.name;
+      const scenario = item.metadata?.scenario?.name;
+      const personality = item.metadata?.personality?.name;
+      if (!shared || !scenario) return [item.id, simulation ?? item.id];
+      return [item.id, personality ? `${scenario} (${personality})` : scenario];
+    }),
+  );
 }
 
 function requiredScored(item: SimRunItem): boolean {
-  return (item.results?.evaluations ?? []).some(
-    (evaluation) =>
-      evaluation.required !== false && evaluation.isSkipped !== true,
+  const transcript = item.results?.transcriptEvaluation;
+  const judges = (item.results?.evaluations ?? []).filter(
+    (evaluation) => evaluation.required !== false,
   );
+  const metrics = (transcript?.evaluations ?? []).filter(
+    (metric) => metric.required !== false,
+  );
+  const keyValues = (transcript?.keyValues ?? []).filter(
+    (keyValue) => keyValue.required === true,
+  );
+  if (judges.length > 0 || metrics.length > 0 || keyValues.length > 0)
+    return (
+      judges.some((evaluation) => evaluation.isSkipped !== true) ||
+      metrics.some((metric) => typeof metric.actualValue === "number") ||
+      keyValues.length > 0
+    );
+  // A latency budget says nothing about whether the conversation was right,
+  // so it scores an item only when nothing else is required.
+  return (item.results?.latencyEvaluations ?? []).some(
+    (latency) =>
+      latency.required !== false &&
+      latency.isSkipped !== true &&
+      typeof latency.actualMs === "number",
+  );
+}
+
+// A replay's failures: required metrics that didn't hold and required key
+// values that didn't come through exactly.
+function transcriptFailures(item: SimRunItem, label: string): SimRunFailure[] {
+  const transcript = item.results?.transcriptEvaluation;
+  if (!transcript) return [];
+  const metrics = (transcript.evaluations ?? [])
+    .filter((metric) => metric.required !== false && metric.passed === false)
+    .map((metric) => ({
+      item: label,
+      evaluation: metric.metric ?? "(unnamed metric)",
+      comparator: metric.comparator,
+      expected: metric.expectedValue,
+      extracted: metric.actualValue,
+    }));
+  const keyValues = (transcript.keyValues ?? [])
+    .filter(
+      (keyValue) => keyValue.required === true && keyValue.verdict !== "exact",
+    )
+    .map((keyValue) => ({
+      item: label,
+      evaluation: `key value ${keyValue.value === undefined ? `#${keyValue.index}` : `"${keyValue.value}"`}`,
+      expected: "exact",
+      extracted: keyValue.verdict,
+    }));
+  return [...metrics, ...keyValues];
+}
+
+// Required latency expectations over their threshold, or never measured.
+// Skipped ones (chat) don't count, as on the platform.
+function latencyFailures(item: SimRunItem, label: string): SimRunFailure[] {
+  return (item.results?.latencyEvaluations ?? [])
+    .filter(
+      (latency) =>
+        latency.required !== false &&
+        latency.isSkipped !== true &&
+        latency.passed === false,
+    )
+    .map((latency) => ({
+      item: label,
+      evaluation:
+        `latency ${latency.metric ?? "?"} ${latency.aggregation ?? ""}`.trim(),
+      comparator: "<=",
+      expected: latency.thresholdMs,
+      extracted: latency.actualMs ?? "not measured",
+    }));
 }
 
 function failuresList(items: SimRunItem[]): SimRunFailure[] {
   const failures: SimRunFailure[] = [];
+  const labels = simRunItemLabels(items);
   for (const item of items) {
     if (item.status !== "failed") continue;
+    const label = labels.get(item.id) ?? item.id;
     const failed = (item.results?.evaluations ?? []).filter(
       (evaluation) =>
         evaluation.required !== false &&
         (evaluation.passed === false || evaluation.error !== undefined),
     );
-    if (failed.length === 0) {
+    const detail = [
+      ...transcriptFailures(item, label),
+      ...latencyFailures(item, label),
+    ];
+    // The platform's reason comes first, even beside evaluation detail: a
+    // replay whose recording didn't download still reports a WER of null.
+    const isBare = failed.length === 0 && detail.length === 0;
+    if (isBare || item.failureReason)
       failures.push({
-        item: itemLabel(item),
-        evaluation: "(no evaluation detail)",
+        item: label,
+        evaluation: isBare ? "(no evaluation detail)" : "(failure reason)",
+        ...(item.failureReason ? { reason: item.failureReason } : {}),
       });
-    }
+    failures.push(...detail);
     for (const evaluation of failed) {
       failures.push({
-        item: itemLabel(item),
+        item: label,
         evaluation: evaluation.name ?? "(unnamed)",
         comparator: evaluation.comparator,
         expected: evaluation.expectedValue,
@@ -200,10 +340,11 @@ export function simRunVerdict(input: {
   }
   const unscored = items.filter((item) => !requiredScored(item));
   if (unscored.length > 0) {
+    const labels = simRunItemLabels(items);
     return {
       status: "incomplete",
       reason: `${unscored.length} simulations had every required evaluation skipped (${unscored
-        .map(itemLabel)
+        .map((item) => labels.get(item.id) ?? item.id)
         .join(", ")})`,
       failures,
     };

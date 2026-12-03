@@ -74,6 +74,7 @@ export async function checkJobsBuild(
       sourceState,
       runState,
       bindingsResolved,
+      labelContext: process.env.VAPI_CHECK_LABEL_CONTEXT,
     });
     result.warnings.unshift(...warnings);
     return job(target, result);

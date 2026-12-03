@@ -97,6 +97,10 @@ jobs:
           CHECK: ${{ inputs.check }}
           BASE_REF: ${{ github.base_ref }}
           GITHUB_TOKEN: ${{ github.token }}
+          # Appended to each check's label, so the dashboard's runs table
+          # says which PR a run came from. Keep it quoted: unquoted, YAML
+          # cuts the value at " #".
+          VAPI_CHECK_LABEL_CONTEXT: "${{ github.event.pull_request.number && format('PR #{0}', github.event.pull_request.number) || 'manual run' }}"
           VAPI_CHECK_TOKENS: ${{ steps.mode.outputs.live == 'true' && secrets.VAPI_CHECK_TOKENS || '' }}
           VAPI_PRIVATE_API_KEY: ${{ steps.mode.outputs.live == 'true' && secrets.VAPI_PRIVATE_API_KEY || '' }}
         run: |
