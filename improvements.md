@@ -113,7 +113,7 @@ you which stack PR closes the row.**
 | 40  | Nothing checked a `credentialIds` list against the keys an org has saved | A list that hides the org's own key runs the call on Vapi's key, silently | None       | RESOLVED 2026-11-17 (#96)                |
 | 41  | Shared prompt text and config had no home, and pull would erase any include marker | Repeated paragraphs drift apart across assistants and orgs | None       | RESOLVED 2026-11-16 (#94)                |
 | 42  | An org with no credentials is re-bootstrapped on every push, which disables the drift check | A dashboard edit is overwritten without a warning in such an org | None       | Open                                     |
-| 45  | A version pointer looked like a config edit | Version-only publishes and rollbacks report false drift | None | Implemented |
+| 47  | A version pointer looked like a config edit | Version-only publishes and rollbacks report false drift | None | Implemented |
 
 **Active backlog after cleanup:** `#2`, `#6`, `#8`, `#12`, `#20`, `#24–#26`, `#31`, and the open remainder of `#27` (wiring the listing-completeness verdict into push/delete/audit, and moving `cleanup.ts` onto the shared pager). Resolved entries stay in this file as historical incident notes per the maintenance directive; stale superseded backlog rows are not duplicated.
 
@@ -2340,7 +2340,7 @@ credentials.
 ### Current mitigation
 
 Automatic push bootstrap now keeps existing baselines for assistants, tools
-and squads (#45). Other resource types still have the original behavior.
+and squads (#47). Other resource types still have the original behavior.
 
 ### Possible fix
 

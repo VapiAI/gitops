@@ -108,6 +108,10 @@ import type {
   StateFile,
 } from "./types.ts";
 
+type PushResourceFile = ResourceFile & {
+  loadedTypeScriptData?: ResourceFile["data"];
+};
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Error Formatting
 // ─────────────────────────────────────────────────────────────────────────────
@@ -705,7 +709,7 @@ function walkForCredentials(resourceId: string, obj: unknown): void {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export async function applyTool(
-  resource: ResourceFile,
+  resource: PushResourceFile,
   state: StateFile,
 ): Promise<string | null> {
   const { resourceId, data } = resource;
@@ -734,7 +738,7 @@ export async function applyTool(
     ),
     createEndpoint: "/tool",
     createPayload: payloadForCreate,
-    loadedTypeScriptData: resource.filePath?.endsWith(".ts") ? data : undefined,
+    loadedTypeScriptData: resource.loadedTypeScriptData,
   });
 }
 
@@ -928,7 +932,7 @@ export async function applyStructuredOutput(
 }
 
 export async function applyAssistant(
-  resource: ResourceFile,
+  resource: PushResourceFile,
   state: StateFile,
 ): Promise<string | null> {
   const { resourceId, data } = resource;
@@ -950,12 +954,12 @@ export async function applyAssistant(
     updatePayload: removeExcludedKeys(payload, "assistants"),
     createEndpoint: "/assistant",
     createPayload: payload,
-    loadedTypeScriptData: resource.filePath?.endsWith(".ts") ? data : undefined,
+    loadedTypeScriptData: resource.loadedTypeScriptData,
   });
 }
 
 export async function applySquad(
-  resource: ResourceFile,
+  resource: PushResourceFile,
   state: StateFile,
 ): Promise<string | null> {
   const { resourceId, data } = resource;
@@ -977,7 +981,7 @@ export async function applySquad(
     updatePayload: removeExcludedKeys(payload, "squads"),
     createEndpoint: "/squad",
     createPayload: payload,
-    loadedTypeScriptData: resource.filePath?.endsWith(".ts") ? data : undefined,
+    loadedTypeScriptData: resource.loadedTypeScriptData,
   });
 }
 
@@ -1253,10 +1257,10 @@ function shouldApplyResourceType(type: ResourceType): boolean {
   return true;
 }
 
-function filterResourcesByPaths<T>(
-  resources: ResourceFile<T>[],
+function filterResourcesByPaths<T extends ResourceFile>(
+  resources: T[],
   type: ResourceType,
-): ResourceFile<T>[] {
+): T[] {
   if (!APPLY_FILTER.filePaths?.length) return resources;
 
   const matchingIds = new Set<string>();
@@ -1361,9 +1365,9 @@ function emptyTouchedSets(): TouchedSets {
 // ─────────────────────────────────────────────────────────────────────────────
 
 interface DependencyContext {
-  allTools: ResourceFile<Record<string, unknown>>[];
+  allTools: PushResourceFile[];
   allStructuredOutputs: ResourceFile<Record<string, unknown>>[];
-  allAssistants: ResourceFile<Record<string, unknown>>[];
+  allAssistants: PushResourceFile[];
   state: StateFile;
   applied: Record<ResourceType, number>;
   autoApplied: Set<string>;
@@ -1870,16 +1874,18 @@ async function main(): Promise<void> {
       );
     }
 
-    const resolveCredentials = <T>(
-      resources: ResourceFile<T>[],
-    ): ResourceFile<T>[] =>
+    const resolveCredentials = (
+      resources: ResourceFile[],
+    ): PushResourceFile[] =>
       resources.map((r) => {
         const resolved = replaceCredentialRefs(r.data, credMap);
-        warnUnresolvedCredentials(
-          r.resourceId,
-          resolved as Record<string, unknown>,
-        );
-        return { ...r, data: resolved };
+        warnUnresolvedCredentials(r.resourceId, resolved);
+        return {
+          ...r,
+          data: resolved,
+          // The dashboard hash uses credential names, as the loaded file does.
+          loadedTypeScriptData: r.filePath.endsWith(".ts") ? r.data : undefined,
+        };
       });
 
     // Filter out platform defaults (read-only, cannot be updated via API)

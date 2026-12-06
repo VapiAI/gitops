@@ -193,6 +193,57 @@ for (const extension of ["yml", "ts"]) {
   });
 }
 
+test("push ignores version-only drift in a TypeScript assistant with a named credential", async (t) => {
+  const uuid = "aaaaaaaa-0000-4000-8000-000000000000";
+  const credentialUuid = "bbbbbbbb-0000-4000-8000-000000000000";
+  const { id, orgId, ...assistant } = assistantPayload(uuid, "riley", "Base.");
+  const config = { ...assistant, credentialIds: ["voice-key"] };
+  const baselinePath = `state/dev/local/baselines/${uuid}`;
+  const file = "resources/dev/assistants/riley.ts";
+  const state = {
+    ...JSON.parse(stateFile({ riley: uuid })),
+    credentials: { "voice-key": { uuid: credentialUuid } },
+  };
+  const f = await fixture(
+    t,
+    {
+      "state/dev/state.json": JSON.stringify(state),
+      "templates/blocks/shared.md": "Base.",
+      [baselinePath]: hashPayload({ ...config, latestVersion: "v2" }),
+      [file]: `export default ${JSON.stringify({
+        ...config,
+        model: {
+          ...config.model,
+          messages: [{ role: "system", content: "@include shared" }],
+        },
+        latestVersion: "v1",
+      })};\n`,
+    },
+    {
+      assistant: [
+        {
+          ...assistant,
+          id,
+          orgId,
+          credentialIds: [credentialUuid],
+          latestVersion: "v3",
+        },
+      ],
+      credential: [{ id: credentialUuid, orgId, name: "voice-key" }],
+    },
+  );
+
+  const { code, output } = await f.cli("push", "dev", file);
+  assert.equal(code, 0, output);
+  const update = f.writes.find(
+    ({ method, path }) => method === "PATCH" && path === `/assistant/${uuid}`,
+  );
+  assert.ok(update, output);
+  assert.deepEqual(update.data.credentialIds, [credentialUuid]);
+  assert.deepEqual(update.data.model, config.model);
+  assert.equal(f.read(baselinePath).trim(), hashPayload(config));
+});
+
 for (const mode of ["legacy", "normalized", "edited"]) {
   test(`adoption still checks versioned aliases for real edits (${mode})`, async (t) => {
     const uuid = "aaaaaaaa-0000-4000-8000-000000000000";
