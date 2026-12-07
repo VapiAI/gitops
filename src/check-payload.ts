@@ -2,14 +2,13 @@
 // from the PR branch's files: the target assistant or squad with its tools,
 // handoffs and structured outputs, plus every scenario, judge and
 // personality the check's suites and simulations name. Nothing is looked up
-// on the platform — what's in the files is what runs — with one exception:
-// the API runs a transcript replay only from a saved scenario, so a replay
-// scenario is sent by its deployed UUID (replayEntryBuild).
+// on the platform — what's in the files is what runs.
 //
 // Pure: inputs come from orgResourcesRead and promotionStateParse. Every
 // problem is collected, so one dry run reports them all.
 
 import type { CheckDefinition, CheckTarget } from "./check-config.ts";
+import { checkMocksApply } from "./check-mocks.ts";
 import {
   assistantInline,
   assistantSelfRefs,
@@ -29,7 +28,6 @@ import {
   refResolve,
   serverFieldsStrip,
 } from "./check-payload-refs.ts";
-import { checkMocksApply } from "./check-mocks.ts";
 import { credentialForwardMap, replaceCredentialRefs } from "./credentials.ts";
 import type { PromotionBindingsResolved } from "./promotion.ts";
 import { promotionBindingsApply } from "./promotion.ts";
@@ -53,9 +51,7 @@ export interface CheckPayloadInput {
 export interface CheckSimulationEntry {
   type: "simulation";
   name: string;
-  // Inline, except for a transcript replay, which goes by scenarioId.
-  scenario?: Record<string, unknown>;
-  scenarioId?: string;
+  scenario: Record<string, unknown>;
   personality?: Record<string, unknown>;
   personalityId?: string;
 }
@@ -69,21 +65,11 @@ export interface CheckRunBody {
   iterations: number;
 }
 
-// A replay scenario the body runs by its saved UUID, with the branch file's
-// replay settings, so a live run can first check the saved copy matches.
-export interface CheckReplay {
-  // simulations/scenarios/<id>
-  scenario: string;
-  scenarioId: string;
-  expected: Record<string, unknown>;
-}
-
 export interface CheckPayloadResult {
   body?: CheckRunBody;
   errors: string[];
   warnings: string[];
   bytes: number;
-  replays?: CheckReplay[];
 }
 
 export const MAX_PAYLOAD_BYTES = 4.5 * 1024 * 1024;
@@ -377,7 +363,6 @@ function personalityBuild(
 function entriesBuild(
   ctx: CheckPayloadContext,
   check: CheckDefinition,
-  replays: CheckReplay[],
 ): CheckSimulationEntry[] {
   const entries: CheckSimulationEntry[] = [];
   const used = new Set<string>();
@@ -400,24 +385,9 @@ function entriesBuild(
       continue;
     }
     const scenarioLabel = `simulations/scenarios/${scenarioFile.id}`;
-    if (isObject(scenarioFile.data.transcriptReplay)) {
-      const entry = replayEntryBuild(ctx, {
-        check,
-        scenarioFile,
-        simulation,
-        label,
-      });
-      if (!entry) continue;
-      entries.push({ ...entry, name: entryName(entry.name, used) });
-      if (!replays.some((replay) => replay.scenarioId === entry.scenarioId))
-        replays.push({
-          scenario: scenarioLabel,
-          scenarioId: entry.scenarioId!,
-          expected: replayComparedPick(scenarioFile.data),
-        });
-      continue;
-    }
     const scenario = serverFieldsStrip(scenarioFile.data);
+    if (isObject(scenario.transcriptReplay))
+      replayRulesCheck(ctx, check, scenario, scenarioLabel);
     judgesInline(ctx, scenario, scenarioLabel);
     if (isObject(scenario.targetOverrides))
       overridesProcess(
@@ -448,110 +418,35 @@ function entriesBuild(
   return entries;
 }
 
-interface ReplayEntryArgs {
-  check: CheckDefinition;
-  scenarioFile: OrgResource;
-  simulation: OrgResource;
-  label: string;
-}
-
-// POST /eval/simulation/run rejects an inline transcriptReplay ("Save the
-// scenario, then run it by simulationId or scenarioId"), so a replay runs the
-// copy saved in the org. The target is still built from the branch, which is
-// what a replay tests: the branch's transcriber against a fixed recording.
-function replayEntryBuild(
+// The platform runs a transcript replay only over voice against a single
+// assistant, and refuses a replay scenario with a tester's settings. Checked
+// here so a dry run reports what a live run's 400 would.
+function replayRulesCheck(
   ctx: CheckPayloadContext,
-  { check, scenarioFile, simulation, label }: ReplayEntryArgs,
-): CheckSimulationEntry | undefined {
-  const scenarioLabel = `simulations/scenarios/${scenarioFile.id}`;
-  if (check.transport !== "voice") {
+  check: CheckDefinition,
+  scenario: Record<string, unknown>,
+  label: string,
+): void {
+  if (check.transport !== "voice")
     ctx.errors.push(
-      `${scenarioLabel}: a transcriptReplay scenario needs transport: voice`,
+      `${label}: a transcriptReplay scenario needs transport: voice`,
     );
-    return undefined;
-  }
-  if (check.runOrg !== check.org) {
+  if (ctx.targetMembers)
     ctx.errors.push(
-      `${scenarioLabel}: a transcriptReplay scenario runs only in its own org (${check.org}), not runOrg ${check.runOrg}`,
+      `${label}: a transcriptReplay scenario runs only against an assistant, not a squad`,
     );
-    return undefined;
-  }
-  const uuid = ctx.sourceState.scenarios[scenarioFile.id]?.uuid;
-  if (!uuid) {
-    ctx.errors.push(
-      `${scenarioLabel}: a transcriptReplay scenario runs from its saved copy; apply it to ${check.org} first`,
-    );
-    return undefined;
-  }
-  ctx.warnings.push(
-    `${scenarioLabel}: transcriptReplay runs the copy saved in ${check.org}; a live check fails if this file's replay settings differ from it, until you apply`,
-  );
-  const personality = personalityBuild(
-    ctx,
-    simulation.data.personalityId,
-    `${label}.personalityId`,
-  );
-  if (!personality) return undefined;
-  const name =
-    typeof simulation.data.name === "string"
-      ? simulation.data.name
-      : simulation.id;
-  return { type: "simulation", name, scenarioId: uuid, ...personality };
-}
-
-// The scenario settings that decide a replay's result. None hold a
-// reference: a replay takes only metric evaluations.
-const REPLAY_COMPARED_KEYS = [
-  "transcriptReplay",
-  "evaluations",
-  "latencyExpectations",
-  "toolMocks",
-] as const;
-
-function replayComparedPick(
-  data: Record<string, unknown>,
-): Record<string, unknown> {
-  const picked: Record<string, unknown> = {};
-  for (const key of REPLAY_COMPARED_KEYS)
-    if (data[key] !== undefined) picked[key] = clone(data[key]);
-  return picked;
+  for (const key of ["hooks", "latencyExpectations"])
+    if (!isEmpty(scenario[key]))
+      ctx.errors.push(
+        `${label}.${key}: a transcriptReplay scenario takes none`,
+      );
 }
 
 function isEmpty(value: unknown): boolean {
-  if (value === undefined || value === null) return true;
-  if (Array.isArray(value)) return value.length === 0;
-  return isObject(value) && Object.keys(value).length === 0;
-}
-
-// Whether the saved value holds everything the file says. The platform can
-// add defaults the file leaves out, so extra saved keys don't count; arrays
-// must match item for item.
-function savedCovers(local: unknown, saved: unknown): boolean {
-  if (isEmpty(local) && isEmpty(saved)) return true;
-  if (Array.isArray(local))
-    return (
-      Array.isArray(saved) &&
-      saved.length === local.length &&
-      local.every((item, index) => savedCovers(item, saved[index]))
-    );
-  if (isObject(local))
-    return (
-      isObject(saved) &&
-      Object.entries(local).every(
-        ([key, value]) => value === undefined || savedCovers(value, saved[key]),
-      )
-    );
-  return local === saved;
-}
-
-// The replay settings where the branch's file and the saved scenario
-// differ, for checkRunAll to refuse a run that would test a stale copy.
-export function replayDifferences(
-  replay: CheckReplay,
-  saved: Record<string, unknown>,
-): string[] {
-  return REPLAY_COMPARED_KEYS.filter(
-    (key) => !savedCovers(replay.expected[key], saved[key]),
+  return (
+    value === undefined ||
+    value === null ||
+    (Array.isArray(value) && value.length === 0)
   );
 }
 
@@ -658,8 +553,7 @@ export function checkPayloadBuild(
     warnings: [],
   };
   const target = targetBuild(ctx, input.target);
-  const replays: CheckReplay[] = [];
-  const simulations = entriesBuild(ctx, input.check, replays);
+  const simulations = entriesBuild(ctx, input.check);
   const label = runLabelBuild(input);
   // The dashboard labels a run with its entries' name only when they all
   // share it; each item still shows its own scenario and personality.
@@ -696,11 +590,5 @@ export function checkPayloadBuild(
     );
   if (ctx.errors.length > 0)
     return { errors: ctx.errors, warnings: ctx.warnings, bytes };
-  return {
-    body,
-    errors: [],
-    warnings: ctx.warnings,
-    bytes,
-    ...(replays.length > 0 ? { replays } : {}),
-  };
+  return { body, errors: [], warnings: ctx.warnings, bytes };
 }

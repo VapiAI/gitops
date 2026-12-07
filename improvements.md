@@ -2402,18 +2402,20 @@ failing one, or a run failing only on a latency budget, showed no detail.
 
 ### Current behavior and mitigation
 
-A check sends a replay scenario by its saved UUID, with the target still
-built from the branch. It needs voice, its own org, and a deployed scenario.
-Before a live run it reads each saved replay scenario and stops with an error
-if the file's replay settings differ, so a branch edit isn't judged on the
-old copy. The verdict reads `results.transcriptEvaluation` and
-`results.latencyEvaluations`.
+The platform now accepts an inline `transcriptReplay`, with save's checks,
+so a check sends a replay scenario inline from the branch like any other.
+The build refuses a replay over chat, against a squad, or with `hooks` or
+`latencyExpectations`, as the platform does. The verdict reads
+`results.transcriptEvaluation` and `results.latencyEvaluations`.
+
+Before inline replays shipped, a check ran the saved copy by UUID and
+compared it with the branch's file first, so a PR that edited a replay was
+never what ran.
 
 ### Risk
 
-The exception to "what's in the files is what runs" is permanent unless the
-platform starts accepting inline replays. The stale-copy comparison accepts
-extra keys the platform adds, so a key removed from the file goes unnoticed.
+A run org outside the replay rollout, or one where the inline-replay change
+hasn't deployed, gets a 400 for the whole run.
 
 ### Status
 

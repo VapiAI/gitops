@@ -271,14 +271,12 @@ behaviours worth knowing when a check surprises you.
   default error mocks whether or not a tool was called; read tool results
   from `metadata.call.messages` (`tool_calls` carry the ids and names,
   `tool_call_result` the answers by `toolCallId`).
-- **Replays go by saved UUID.** The run API rejects an inline
-  `transcriptReplay` ("An inline scenario cannot use transcriptReplay"), on
-  purpose: a replay must pass the checks that run when a scenario is saved,
-  and an answer key sent in a run request is never stored. So the check sends
-  `{type: "simulation", scenarioId, personality}` for a replay scenario, and
-  first compares the saved copy with the branch's file (see
-  [Recording replays](#recording-replays)). Replays mock every tool on the
-  platform by default, so the fail-closed tool rule still holds.
+- **Replays go inline too.** The run API accepts an inline
+  `transcriptReplay` and applies the checks that run when a scenario is
+  saved, so the 400s match save's (see
+  [Recording replays](#recording-replays)). Before that change it refused
+  one ("An inline scenario cannot use transcriptReplay"), and a check had to
+  run the saved copy instead of the branch's.
 - **Runs are named by their entries.** The run API has no run-level name.
   The dashboard's runs table (and the runs list's `summary.source.name`)
   shows the entries' shared `name` when every entry has the same one (2 or
@@ -319,8 +317,11 @@ transcriptReplay:
   required only when it says `required: true`. For HIPAA, PCI and
   zero-data-retention orgs, `value` is absent and only an `answerKeyUrl` can
   be saved.
-- **Replays run only from a saved scenario**, by `scenarioId` or
-  `simulationId`, and the org must be in the replay rollout.
+- **Replays run inline or saved**, and the org must be in the replay
+  rollout. Inline or saved, a replay needs the voice transport and a single
+  assistant target, takes only `wer` metric evaluations, and takes no
+  `hooks` or `latencyExpectations`. Omitted `instructions` and
+  `evaluations` are stored as `''` and `[]`.
 - **Host the recording at a fixed public URL**, and keep it fetchable for
   every future run. Presigned call-recording links expire after 30 minutes,
   and Vapi's file store rejects audio. A URL pinned to a commit SHA works.
