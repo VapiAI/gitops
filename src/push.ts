@@ -4,7 +4,11 @@ import { fileURLToPath } from "url";
 import { getDryRunCounts, VapiApiError, vapiRequest } from "./api.ts";
 import { withAssistantFolder } from "./assistant-folder.ts";
 import { type BlockUsage, blocksRecordUpdate } from "./blocks.ts";
-import { canonicalizeForHash, type VapiResource } from "./canonical.ts";
+import {
+  canonicalizeForHash,
+  type VapiResource,
+  withoutLatestVersion,
+} from "./canonical.ts";
 import {
   APPLY_FILTER,
   BASE_DIR,
@@ -103,6 +107,10 @@ import type {
   ResourceType,
   StateFile,
 } from "./types.ts";
+
+type PushResourceFile = ResourceFile & {
+  loadedTypeScriptData?: ResourceFile["data"];
+};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Error Formatting
@@ -247,6 +255,7 @@ async function upsertResourceWithStateRecovery(options: {
   updatePayload: Record<string, unknown>;
   createEndpoint: string;
   createPayload: Record<string, unknown>;
+  loadedTypeScriptData?: Record<string, unknown>;
   // Full state file — needed so drift detection can canonicalize the platform
   // payload into the same basis as `lastPulledHash` (resolves UUID refs back
   // to resourceId slugs + credential names). Without it the drift check
@@ -328,6 +337,7 @@ async function upsertResourceWithStateRecovery(options: {
             resourceType: driftResourceType,
             resourceId,
             state: fullState,
+            loadedTypeScriptData: options.loadedTypeScriptData,
             env: VAPI_ENV,
             overwrite: OVERWRITE_DRIFT,
           });
@@ -665,7 +675,11 @@ async function maybeBootstrapState(
     );
   }
 
-  const result = await runPull({ bootstrap: true, typeFilter: [] });
+  const result = await runPull({
+    bootstrap: true,
+    preserveVersionedBaselines: true,
+    typeFilter: [],
+  });
   return result.state;
 }
 
@@ -695,14 +709,14 @@ function walkForCredentials(resourceId: string, obj: unknown): void {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export async function applyTool(
-  resource: ResourceFile,
+  resource: PushResourceFile,
   state: StateFile,
 ): Promise<string | null> {
   const { resourceId, data } = resource;
   const existingUuid = state.tools[resourceId]?.uuid;
 
   // Resolve references (but assistants may not exist yet on first pass)
-  const payload = resolveReferences(data as Record<string, unknown>, state);
+  const payload = resolveReferences(withoutLatestVersion(data, "tools"), state);
 
   // For handoff tools with assistant destinations, strip unresolved assistantIds for initial creation
   // They will be linked after assistants are created
@@ -724,6 +738,7 @@ export async function applyTool(
     ),
     createEndpoint: "/tool",
     createPayload: payloadForCreate,
+    loadedTypeScriptData: resource.loadedTypeScriptData,
   });
 }
 
@@ -917,7 +932,7 @@ export async function applyStructuredOutput(
 }
 
 export async function applyAssistant(
-  resource: ResourceFile,
+  resource: PushResourceFile,
   state: StateFile,
 ): Promise<string | null> {
   const { resourceId, data } = resource;
@@ -925,7 +940,7 @@ export async function applyAssistant(
 
   // Resolve tool and structured output references
   const payload = withAssistantFolder(
-    resolveReferences(data as Record<string, unknown>, state),
+    resolveReferences(withoutLatestVersion(data, "assistants"), state),
     resourceId,
   );
 
@@ -939,18 +954,22 @@ export async function applyAssistant(
     updatePayload: removeExcludedKeys(payload, "assistants"),
     createEndpoint: "/assistant",
     createPayload: payload,
+    loadedTypeScriptData: resource.loadedTypeScriptData,
   });
 }
 
 export async function applySquad(
-  resource: ResourceFile,
+  resource: PushResourceFile,
   state: StateFile,
 ): Promise<string | null> {
   const { resourceId, data } = resource;
   const existingUuid = state.squads[resourceId]?.uuid;
 
   // Resolve assistant references in members
-  const payload = resolveReferences(data as Record<string, unknown>, state);
+  const payload = resolveReferences(
+    withoutLatestVersion(data, "squads"),
+    state,
+  );
 
   return upsertResourceWithStateRecovery({
     resourceLabel: "squad",
@@ -962,6 +981,7 @@ export async function applySquad(
     updatePayload: removeExcludedKeys(payload, "squads"),
     createEndpoint: "/squad",
     createPayload: payload,
+    loadedTypeScriptData: resource.loadedTypeScriptData,
   });
 }
 
@@ -1138,7 +1158,7 @@ export async function updateToolAssistantRefs(
     // This PATCH mutates the platform AFTER the main upsert wrote its
     // baseline — refresh it from the linking response, or the next push would
     // see drift we caused ourselves.
-    await writeBaselineFromResponse(uuid, result, state);
+    await writeBaselineFromResponse(uuid, result, state, "tools");
   }
 }
 
@@ -1237,10 +1257,10 @@ function shouldApplyResourceType(type: ResourceType): boolean {
   return true;
 }
 
-function filterResourcesByPaths<T>(
-  resources: ResourceFile<T>[],
+function filterResourcesByPaths<T extends ResourceFile>(
+  resources: T[],
   type: ResourceType,
-): ResourceFile<T>[] {
+): T[] {
   if (!APPLY_FILTER.filePaths?.length) return resources;
 
   const matchingIds = new Set<string>();
@@ -1345,9 +1365,9 @@ function emptyTouchedSets(): TouchedSets {
 // ─────────────────────────────────────────────────────────────────────────────
 
 interface DependencyContext {
-  allTools: ResourceFile<Record<string, unknown>>[];
+  allTools: PushResourceFile[];
   allStructuredOutputs: ResourceFile<Record<string, unknown>>[];
-  allAssistants: ResourceFile<Record<string, unknown>>[];
+  allAssistants: PushResourceFile[];
   state: StateFile;
   applied: Record<ResourceType, number>;
   autoApplied: Set<string>;
@@ -1854,16 +1874,18 @@ async function main(): Promise<void> {
       );
     }
 
-    const resolveCredentials = <T>(
-      resources: ResourceFile<T>[],
-    ): ResourceFile<T>[] =>
+    const resolveCredentials = (
+      resources: ResourceFile[],
+    ): PushResourceFile[] =>
       resources.map((r) => {
         const resolved = replaceCredentialRefs(r.data, credMap);
-        warnUnresolvedCredentials(
-          r.resourceId,
-          resolved as Record<string, unknown>,
-        );
-        return { ...r, data: resolved };
+        warnUnresolvedCredentials(r.resourceId, resolved);
+        return {
+          ...r,
+          data: resolved,
+          // The dashboard hash uses credential names, as the loaded file does.
+          loadedTypeScriptData: r.filePath.endsWith(".ts") ? r.data : undefined,
+        };
       });
 
     // Filter out platform defaults (read-only, cannot be updated via API)
@@ -2068,6 +2090,7 @@ async function main(): Promise<void> {
     // 6. Simulation suites (references simulations)
     // 7. Evals
 
+    const appliedTools: ResourceFile[] = [];
     if (tools.length > 0) {
       console.log("\n🔧 Applying tools...\n");
       for (const tool of tools) {
@@ -2079,6 +2102,7 @@ async function main(): Promise<void> {
           });
           touched.tools.add(tool.resourceId);
           applied.tools++;
+          appliedTools.push(tool);
         } catch (error) {
           console.error(formatApiError(tool.resourceId, error));
           throw error;
@@ -2252,7 +2276,7 @@ async function main(): Promise<void> {
     }
 
     // Second pass: Link resources to assistants (include auto-applied deps)
-    const allAppliedTools = [...tools, ...autoAppliedTools];
+    const allAppliedTools = [...appliedTools, ...autoAppliedTools];
     if (allAppliedTools.length > 0) {
       console.log("\n🔗 Linking tools to assistant destinations...\n");
       await updateToolAssistantRefs(allAppliedTools, state);
