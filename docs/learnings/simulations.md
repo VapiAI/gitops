@@ -208,6 +208,36 @@ The three artifacts above share a common shape: the audio is clean (the customer
 
 ---
 
+## Running Voice Simulations at Scale
+
+### Batch voice simulations
+
+Each voice simulation (`vapi.websocket`) uses two call slots, one for the tester and one for the target. Check [simulation concurrency](#concurrency--get-evalsimulationconcurrency) for your organization's available capacity. Start with small batches and wait for the current run to reach `status: "ended"` before submitting the next batch. Use chat mode (`vapi.webchat`) for checks that only need text.
+
+In one late-September 2026 test reported when this guide was written, about 18 voice simulations ran concurrently and 11 of the 36 run items failed. This was a single test under the conditions at the time.
+
+### Check failures before scoring a run
+
+A failed item without evaluation results needs investigation. Inspect its `failureReason` and, if a call was created, the call's `endedReason`. An empty transcript alone cannot tell you why the call ended.
+
+If you confirm a call setup or transport failure, rerun the affected scenarios against the same target in a small batch. For saved simulations, pass explicit `{"type": "simulation", "simulationId": "..."}` entries and set `iterations` to the intended number of attempts. Report the original results and the reruns separately.
+
+### Check for the resource before retrying a create
+
+After a 500 from `POST /eval/simulation/scenario` or `POST /eval/simulation`, check whether the resource exists before retrying. Use the corresponding list endpoint with pagination. Match scenarios by name and configuration. Match simulations by name, scenario ID, and personality ID. Reuse the ID if you can confirm it belongs to the resource you tried to create.
+
+### Review audio for voice-only failures
+
+Text-based judges can pass a run even when text-to-speech skips or mispronounces part of the transcript. Listen to the audio when testing prices, links, symbols, or units. If pronunciation matters, ask the assistant to use spoken forms such as “four dollars and ninety-nine cents per month.”
+
+### Capturing live audio
+
+Use the saved call recording when available. For a live capture, start polling `GET /eval/simulation/run/:id/item` while the voice run is active. When a run item provides `metadata.call.monitor.listenUrl`, connect to that WebSocket while the call is still in progress. Some voice targets do not expose a listen URL.
+
+Keep the binary PCM frames in order and use the sample rate and channel count from the JSON `start` message. Save the audio as a 16-bit PCM WAV file. If the item has no listen URL, check whether a recording is available after the call through your organization's recording access.
+
+---
+
 # API Endpoint Reference
 
 All simulation endpoints are **alpha-tier** (mounted at `/api-alpha` in Swagger, `ApiTags(..., AlphaTag)`), require Bearer auth (private API key OR org JWT), and are scoped to the caller's organization.
@@ -407,21 +437,14 @@ Returns `Simulation[]` (or `{ data, total, limit, page }` paginated shape if pag
 
 ### Concurrency — `GET /eval/simulation/concurrency`
 
-Returns the org's voice-simulation concurrency budget:
+Returns the organization's simulation concurrency budget.
 
-```jsonc
-{
-  "orgId": "uuid",
-  "concurrencyLimit": 20,        // total call slots; voice sims use 2 each (tester + target)
-  "activeSimulations": 6,         // call slots in use right now
-  "availableToStart": 7,          // (concurrencyLimit - activeSimulations) / 2
-  "createdAt": "2026-04-01T...",
-  "updatedAt": "2026-04-15T...",
-  "isDefault": true               // true if no override row → using platform default
-}
-```
-
-> Voice simulations consume **two** call slots each (one for the tester, one for the target). Chat-mode simulations don't pull from voice concurrency in the same way — see existing gotchas section above.
+| Field | Meaning |
+|-------|---------|
+| `concurrencyLimit` | Total call slots for voice simulations |
+| `activeSimulations` | Call slots in use |
+| `availableToStart` | Number of additional voice simulations that fit in the available slots at the time of the request |
+| `chatConcurrencyLimit` | Maximum number of concurrent chat simulations. Chat simulations use no voice call slots. |
 
 ---
 
@@ -694,7 +717,7 @@ Response shape depends on the query: **with** `limit` or `page` it's paginated (
       "transcript": "string",
       "messages": [/* OpenAI-format messages */],
       "recordingUrl": "https://...",
-      "monitor": { "listenUrl": "wss://..." }   // live-listen during run
+      "monitor": { "listenUrl": "wss://..." }   // optional, for live capture
     },
     "hooks": { /* per-event hook execution state */ }
   },
